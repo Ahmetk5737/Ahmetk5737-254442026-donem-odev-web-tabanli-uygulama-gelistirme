@@ -1,4 +1,14 @@
 const OMR = (() => {
+  // form.html (A4: 210mm x 297mm) köşe merkezleri
+  const FORM_W = 210;
+  const FORM_H = 297;
+  const DST_MARKERS = [
+    { x: 17.5, y: 17.5 },   // TL (kare)
+    { x: 192.5, y: 17.5 },  // TR (kare)
+    { x: 192.5, y: 279.5 }, // BR (daire)
+    { x: 17.5, y: 279.5 }   // BL (kare)
+  ];
+
   function toGrayscale(imageData) {
     const { data, width, height } = imageData;
     const gray = new Uint8Array(width * height);
@@ -13,7 +23,7 @@ const OMR = (() => {
     let sum = 0;
     for (let i = 0; i < gray.length; i++) sum += gray[i];
     const mean = sum / gray.length;
-    const thresh = Math.max(55, Math.min(180, mean * 0.72));
+    const thresh = Math.max(55, Math.min(185, mean * 0.74));
     const bin = new Uint8Array(width * height);
     for (let i = 0; i < gray.length; i++) {
       bin[i] = gray[i] < thresh ? 1 : 0;
@@ -25,8 +35,8 @@ const OMR = (() => {
     const visited = new Uint8Array(width * height);
     const candidates = [];
     const stack = [];
-    const minArea = (width * height) * 0.0005;
-    const maxArea = (width * height) * 0.03;
+    const minArea = (width * height) * 0.0004;
+    const maxArea = (width * height) * 0.04;
 
     for (let y = 2; y < height - 2; y += 2) {
       for (let x = 2; x < width - 2; x += 2) {
@@ -63,44 +73,45 @@ const OMR = (() => {
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
         const ratio = bw / (bh || 1);
-        const bboxArea = bw * bh;
-        const fill = area / (bboxArea || 1);
+        const fill = area / ((bw * bh) || 1);
 
-        if (area >= minArea && area <= maxArea && ratio > 0.65 && ratio < 1.45 && fill > 0.25 && fill < 0.78) {
+        if (area >= minArea && area <= maxArea && ratio > 0.65 && ratio < 1.45 && fill > 0.22 && fill < 0.80) {
           const cx = sumX / area;
           const cy = sumY / area;
 
+          const padX = Math.max(2, Math.round(bw * 0.18));
+          const padY = Math.max(2, Math.round(bh * 0.18));
           const cCheck = [
-            bin[(minY + 2) * width + (minX + 2)],
-            bin[(minY + 2) * width + (maxX - 2)],
-            bin[(maxY - 2) * width + (minX + 2)],
-            bin[(maxY - 2) * width + (maxX - 2)]
+            bin[Math.min(height - 1, minY + padY) * width + Math.min(width - 1, minX + padX)],
+            bin[Math.min(height - 1, minY + padY) * width + Math.max(0, maxX - padX)],
+            bin[Math.max(0, maxY - padY) * width + Math.min(width - 1, minX + padX)],
+            bin[Math.max(0, maxY - padY) * width + Math.max(0, maxX - padX)]
           ];
-          const cornerHits = cCheck.reduce((a, b) => a + b, 0);
-          const isCircle = cornerHits <= 1;
+          const isCircle = cCheck.reduce((a, b) => a + b, 0) <= 1;
 
-          candidates.push({ cx, cy, area, bw, bh, isCircle });
+          candidates.push({ cx, cy, area, isCircle });
         }
       }
     }
 
     if (candidates.length < 4) return null;
 
-    const targets = [
-      { x: 0, y: 0 },
-      { x: width, y: 0 },
-      { x: width, y: height },
-      { x: 0, y: height }
+    // Kamera görüntüsündeki 4 köşeye en yakın adayları seç
+    const frameCorners = [
+      { x: 0, y: 0 },          // Cam TL
+      { x: width, y: 0 },      // Cam TR
+      { x: width, y: height }, // Cam BR
+      { x: 0, y: height }      // Cam BL
     ];
 
-    const chosen = [];
+    const picked = [];
     const used = new Set();
-    for (const t of targets) {
+    for (const fc of frameCorners) {
       let bestIdx = -1;
       let bestDist = Infinity;
       for (let i = 0; i < candidates.length; i++) {
         if (used.has(i)) continue;
-        const d = Math.hypot(candidates[i].cx - t.x, candidates[i].cy - t.y);
+        const d = Math.hypot(candidates[i].cx - fc.x, candidates[i].cy - fc.y);
         if (d < bestDist) {
           bestDist = d;
           bestIdx = i;
@@ -108,10 +119,10 @@ const OMR = (() => {
       }
       if (bestIdx >= 0) {
         used.add(bestIdx);
-        chosen.push(candidates[bestIdx]);
+        picked.push(candidates[bestIdx]);
       }
     }
-    return chosen.length === 4 ? chosen : null;
+    return picked.length === 4 ? picked : null;
   }
 
   function computeHomography(src, dst) {
@@ -153,16 +164,17 @@ const OMR = (() => {
     return x;
   }
 
-  function sampleFill(bin, width, height, Hinv, nx, ny, radius = 6) {
+  function sampleFillMm(bin, width, height, H, mmX, mmY, radiusPx = 5) {
+    const denom = H[6] * mmX + H[7] * mmY + H[8];
+    const px = Math.round((H[0] * mmX + H[1] * mmY + H[2]) / denom);
+    const py = Math.round((H[3] * mmX + H[4] * mmY + H[5]) / denom);
+
     let black = 0, total = 0;
-    for (let dy = -radius; dy <= radius; dy++) {
-      for (let dx = -radius; dx <= radius; dx++) {
-        if (dx * dx + dy * dy > radius * radius) continue;
-        const wx = nx + dx;
-        const wy = ny + dy;
-        const denom = Hinv[6] * wx + Hinv[7] * wy + Hinv[8];
-        const sx = Math.round((Hinv[0] * wx + Hinv[1] * wy + Hinv[2]) / denom);
-        const sy = Math.round((Hinv[3] * wx + Hinv[4] * wy + Hinv[5]) / denom);
+    for (let dy = -radiusPx; dy <= radiusPx; dy++) {
+      for (let dx = -radiusPx; dx <= radiusPx; dx++) {
+        if (dx * dx + dy * dy > radiusPx * radiusPx) continue;
+        const sx = px + dx;
+        const sy = py + dy;
         if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
           black += bin[sy * width + sx];
           total++;
@@ -179,71 +191,73 @@ const OMR = (() => {
     const imgData = ctx.getImageData(0, 0, w, h);
     const gray = toGrayscale(imgData);
     const bin = threshold(gray, w, h);
-    const corners = findCornerMarkers(bin, w, h);
 
-    if (!corners) return { status: 'no_markers' };
+    // [Cam TL, Cam TR, Cam BR, Cam BL]
+    const cam = findCornerMarkers(bin, w, h);
+    if (!cam) return { status: 'no_markers' };
 
-    const circleIdx = corners.findIndex((c) => c.isCircle);
+    const circleIdx = cam.findIndex((c) => c.isCircle);
     if (circleIdx === -1) return { status: 'no_circle' };
 
+    // Üst kenar kameranın SOLUNA bakıyorsa formun daire köşesi (BR) Cam TR'de (index 1) olmalı
     if (circleIdx !== 1) {
-      return { status: 'wrong_orientation', corners };
+      return { status: 'wrong_orientation', corners: cam };
     }
 
-    const W = 700, H = 1000;
-    const dstPts = [
-      { x: 0, y: 0 },
-      { x: W, y: 0 },
-      { x: W, y: H },
-      { x: 0, y: H }
-    ];
-    const srcOrdered = [
-      { x: corners[3].cx, y: corners[3].cy },
-      { x: corners[0].cx, y: corners[0].cy },
-      { x: corners[1].cx, y: corners[1].cy },
-      { x: corners[2].cx, y: corners[2].cy }
+    // Form köşelerini kamera köşelerine eşle:
+    // Form TL -> Cam BL (3), Form TR -> Cam TL (0), Form BR -> Cam TR (1), Form BL -> Cam BR (2)
+    const srcCamPts = [
+      { x: cam[3].cx, y: cam[3].cy },
+      { x: cam[0].cx, y: cam[0].cy },
+      { x: cam[1].cx, y: cam[1].cy },
+      { x: cam[2].cx, y: cam[2].cy }
     ];
 
-    const Hinv = computeHomography(dstPts, srcOrdered);
+    // mm -> piksel homografisi
+    const H = computeHomography(DST_MARKERS, srcCamPts);
 
+    // 9 haneli öğrenci numarası: row = hane (0..8), val = rakam (0..9)
     let studentNo = '';
-    const numStartX = 165, numStartY = 175, numStepX = 28, numStepY = 26;
-    for (let col = 0; col < 9; col++) {
-      let bestDigit = '0';
+    for (let row = 0; row < 9; row++) {
+      let bestVal = -1;
       let bestFill = 0;
-      for (let digit = 0; digit < 10; digit++) {
-        const f = sampleFill(bin, w, h, Hinv, numStartX + col * numStepX, numStartY + digit * numStepY, 5);
+      for (let val = 0; val < 10; val++) {
+        const mmX = 60 + val * 10;
+        const mmY = 62 + row * 8;
+        const f = sampleFillMm(bin, w, h, H, mmX, mmY, 5);
         if (f > bestFill) {
           bestFill = f;
-          bestDigit = String(digit);
+          bestVal = val;
         }
       }
-      studentNo += bestFill > 0.35 ? bestDigit : '?';
+      studentNo += bestFill > 0.36 && bestVal >= 0 ? String(bestVal) : '?';
     }
 
+    // 25 soru x 5 seçenek (A-E)
     const options = ['A', 'B', 'C', 'D', 'E'];
+    const colStarts = [25, 82.5, 140];
     const answers = [];
-    const colStarts = [
-      { x: 95, y: 505, count: 10 },
-      { x: 300, y: 505, count: 10 },
-      { x: 505, y: 505, count: 5 }
-    ];
 
-    for (const col of colStarts) {
-      for (let r = 0; r < col.count; r++) {
-        const picked = [];
-        for (let o = 0; o < 5; o++) {
-          const f = sampleFill(bin, w, h, Hinv, col.x + o * 30, col.y + r * 41, 6);
-          if (f > 0.38) picked.push(options[o]);
-        }
-        if (picked.length === 0) answers.push('BLANK');
-        else if (picked.length === 1) answers.push(picked[0]);
-        else answers.push('MULTI');
+    for (let q = 0; q < 25; q++) {
+      const col = Math.floor(q / 10);
+      const row = q % 10;
+      const startX = colStarts[col];
+      const startY = 145 + row * 13;
+
+      const picked = [];
+      for (let o = 0; o < 5; o++) {
+        const mmX = startX + 6 + o * 9;
+        const f = sampleFillMm(bin, w, h, H, mmX, startY, 5);
+        if (f > 0.38) picked.push(options[o]);
       }
+
+      if (picked.length === 0) answers.push('BLANK');
+      else if (picked.length === 1) answers.push(picked[0]);
+      else answers.push('MULTI');
     }
 
-    return { status: 'ok', studentNo, answers, corners };
+    return { status: 'ok', studentNo, answers, corners: cam };
   }
 
-  return { processFrame };
+  return { processFrame, FORM_W, FORM_H };
 })();
