@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>OMR Optik Form Okuyucu</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="./icon-192.png" sizes="192x192" type="image/png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" sizes="192x192" />
+  <link rel="apple-touch-icon" href="./icon-512.png" sizes="512x512" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+
+  <!-- MASAÜSTÜ GÖRÜNÜMÜ -->
+  <div id="desktopView" class="desktop-only hidden">
+    <div class="desktop-card">
+      <h1>📝 OMR Optik Form Okuyucu</h1>
+      <p class="desktop-warning">
+        Diğer işlemlerin yapılabilmesi için uygulamanın mobil cihazdan açılması gerekir.
+      </p>
+      <a href="./form.html" target="_blank" class="btn btn-primary">
+        📄 Optik Formu Aç / Yazdır
+      </a>
+    </div>
+  </div>
+
+  <!-- MOBİL PWA GÖRÜNÜMÜ -->
+  <div id="mobileView" class="app-container">
+    <header class="app-header">
+      <h1>📝 OMR Optik Form Okuyucu</h1>
+      <p class="subtitle">25 soru · 5 seçenek · 9 haneli öğrenci numarası</p>
+      <a href="./form.html" target="_blank" class="btn btn-secondary btn-full">
+        📄 Optik form sayfasını aç / yazdır
+      </a>
+    </header>
+
+    <!-- Üç Aşamalı Doğrulama Anahtarı -->
+    <section class="verify-box">
+      <label class="verify-toggle">
+        <input type="checkbox" id="threeStepCheck" checked />
+        <span class="verify-title">ÜÇ AŞAMALI DOĞRULAMA</span>
+      </label>
+      <p class="verify-desc">
+        Etkinleştirildiğinde cevap anahtarı ve her öğrenci formu art arda üç kez aynı sonuç alınana kadar okutulur.
+      </p>
+    </section>
+
+    <!-- Sekmeler -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="keyTab">🔑 Anahtar</button>
+      <button class="tab-btn" data-tab="scanTab">📷 Öğrenci Tara</button>
+      <button class="tab-btn" data-tab="resultsTab">📊 Sonuçlar</button>
+    </nav>
+
+    <!-- SEKME 1: ANAHTAR -->
+    <main id="keyTab" class="tab-content active">
+      <div class="card">
+        <h2>1. Cevap anahtarını tanımla</h2>
+        <p class="info-text">
+          Formun <strong>ÜST KENARI</strong> kameranın <strong>SOLUNA</strong> bakmalıdır.
+          Öğrenci numarası <code>000000000</code> olan form cevap anahtarıdır.
+          Dört köşe işareti kadrajda görünmeli ve flaş kapalı olmalıdır.
+        </p>
+
+        <div class="camera-wrapper" id="keyCameraWrapper">
+          <video id="videoKey" autoplay playsinline muted></video>
+          <canvas id="overlayKey" class="overlay-canvas"></canvas>
+          <div id="stepBadgeKey" class="step-badge hidden"></div>
+          <div id="rotateWarnKey" class="rotate-warning hidden">
+            🔄 Formu döndürün! Üst kenar kameranın SOLUNA bakmalı.
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnStartKeyCam" class="btn btn-primary">Kamerayı Aç</button>
+          <button id="btnTorchKey" class="btn btn-secondary">Feneri Aç</button>
+        </div>
+
+        <div id="keyStatus" class="status-box hidden"></div>
+        <div id="keyGrid" class="answer-grid"></div>
+
+        <button id="btnClearKey" class="btn btn-danger btn-full hidden">
+          🔄 Cevap anahtarını sil ve yeniden okut
+        </button>
+      </div>
+    </main>
+
+    <!-- SEKME 2: ÖĞRENCİ TARA -->
+    <main id="scanTab" class="tab-content">
+      <div class="card">
+        <h2>2. Öğrenci formunu tara</h2>
+        <p class="info-text">
+          Formun <strong>ÜST KENARI</strong> kameranın <strong>SOLUNA</strong> bakmalıdır.
+          Kayıtlı olmayan öğrenciler için aşağıdan ad soyad girebilirsiniz.
+        </p>
+
+        <div class="form-group">
+          <label for="manualNameInput">Ad Soyad (kayıtlı değilse kullanılır):</label>
+          <input type="text" id="manualNameInput" placeholder="Öğrencinin adı soyadı" />
+        </div>
+
+        <div class="camera-wrapper" id="scanCameraWrapper">
+          <video id="videoScan" autoplay playsinline muted></video>
+          <canvas id="overlayScan" class="overlay-canvas"></canvas>
+          <div id="stepBadgeScan" class="step-badge hidden"></div>
+          <div id="rotateWarnScan" class="rotate-warning hidden">
+            🔄 Formu döndürün! Üst kenar kameranın SOLUNA bakmalı.
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnStartScanCam" class="btn btn-primary">Kamerayı Aç</button>
+          <button id="btnTorchScan" class="btn btn-secondary">Feneri Aç</button>
+        </div>
+
+        <div id="lastScanResult" class="last-result hidden"></div>
+      </div>
+    </main>
+
+    <!-- SEKME 3: SONUÇLAR -->
+    <main id="resultsTab" class="tab-content">
+      <div class="card">
+        <div class="btn-row">
+          <button id="btnExportCsv" class="btn btn-primary">📥 CSV İndir</button>
+          <button id="btnClearResults" class="btn btn-danger">🗑️ Sonuçları Sil</button>
+        </div>
+        <p class="info-text">Sonuçlar bu cihazın tarayıcısında saklanır. Silindiğinde cevap anahtarı korunur.</p>
+
+        <div id="resultsList" class="results-list"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Gizli İşlem Canvası -->
+  <canvas id="workCanvas" class="hidden"></canvas>
+
+  <!-- Başarı Pop-up (Siyah arka plan, yeşil yazı) -->
+  <div id="successPopup" class="popup-success hidden"></div>
+
+  <!-- Kapatılması Zorunlu Uyarı Pop-up (Kırmızı arka plan, siyah yazı) -->
+  <div id="mandatoryModal" class="modal-backdrop hidden">
+    <div class="modal-mandatory">
+      <h3>⚠️ DİKKAT</h3>
+      <p id="mandatoryModalText">Önce cevap anahtarını okutup kaydetmeniz gerekir!</p>
+      <button id="btnCloseMandatory" class="btn btn-dark">Tamam, Anladım</button>
+    </div>
+  </div>
+
+  <script src="./omr.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
