@@ -173,53 +173,111 @@ const OMR = (() => {
 
   function processFrame(canvas) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const w = canvas.width, h = canvas.height;
+    const w = canvas.width;
+    const h = canvas.height;
     const gray = toGrayscale(ctx.getImageData(0, 0, w, h));
     const bin = threshold(gray);
 
     const corners = findCornerMarkers(bin, w, h);
     if (!corners) return { status: 'no_markers' };
 
+    // findCornerMarkers sırasıyla kamera görüntüsünün TL, TR, BR, BL
+    // köşelerini döndürür. Formdaki daire, formun sağ alt köşesidir.
+    // Dairenin görüntüde bulunduğu köşeye göre formun yönünü otomatik düzelt.
     const circleIdx = corners.findIndex((c) => c.isCircle);
-    if (circleIdx === -1) return { status: 'no_circle' };
-    if (circleIdx !== 1) return { status: 'wrong_orientation', corners, circleIdx };
+    if (circleIdx === -1) return { status: 'no_circle', corners };
 
-    const srcPts = [corners[3], corners[0], corners[1], corners[2]];
+    const sourceOrderByCircle = {
+      0: [2, 3, 0, 1], // Formun sağ altı görüntünün sol üstünde
+      1: [3, 0, 1, 2], // Formun sağ altı görüntünün sağ üstünde
+      2: [0, 1, 2, 3], // Normal dikey yön
+      3: [1, 2, 3, 0]  // Formun sağ altı görüntünün sol altında
+    };
+
+    const sourceOrder = sourceOrderByCircle[circleIdx];
+    if (!sourceOrder) {
+      return { status: 'wrong_orientation', corners, circleIdx };
+    }
+
+    // Formdaki TL, TR, BR, BL noktalarının kamera görüntüsündeki karşılıkları.
+    const srcPts = sourceOrder.map((index) => corners[index]);
     const dstPts = [DST_TL, DST_TR, DST_BR, DST_BL];
     const H = computeHomography(dstPts, srcPts);
 
+    // ÖĞRENCİ NUMARASI: her satırda en koyu baloncuğu bul.
     let studentNo = '';
     const digitFills = [];
+    const digitAllFills = [];
+
     for (let row = 0; row < 9; row++) {
-      let bestVal = 0, bestFill = -1;
+      let bestVal = 0;
+      let bestFill = -1;
+      const rowFills = [];
+
       for (let val = 0; val < 10; val++) {
-        const f = sampleFillMm(bin, w, h, H, 60 + val * 10, 62 + row * 8, 5);
-        if (f > bestFill) { bestFill = f; bestVal = val; }
+        const fill = sampleFillMm(
+          bin, w, h, H,
+          60 + val * 10,
+          62 + row * 8,
+          4
+        );
+        rowFills.push(Number(fill.toFixed(3)));
+
+        if (fill > bestFill) {
+          bestFill = fill;
+          bestVal = val;
+        }
       }
-      digitFills.push(Number(bestFill.toFixed(2)));
-      // Test aşamasında boşta ? yerine en koyu haneyi görelim; gerçek eşik 0.16
-      studentNo += bestFill > 0.16 ? String(bestVal) : '?';
+
+      digitAllFills.push(rowFills);
+      digitFills.push(Number(bestFill.toFixed(3)));
+
+      // Düşük eşik yalnızca ilk deneme içindir; doluluk değerlerini
+      // konsolda inceleyerek gerekirse kalibre etmek gerekir.
+      studentNo += bestFill > 0.12 ? String(bestVal) : '?';
     }
 
+    // CEVAPLARI OKUMA
     const options = ['A', 'B', 'C', 'D', 'E'];
     const colStarts = [25, 82.5, 140];
     const answers = [];
+    const answerFills = [];
+
     for (let q = 0; q < 25; q++) {
       const col = Math.floor(q / 10);
       const row = q % 10;
       const startX = colStarts[col];
       const startY = 145 + row * 13;
       const picked = [];
-      for (let o = 0; o < 5; o++) {
-        const f = sampleFillMm(bin, w, h, H, startX + 6 + o * 9, startY, 5);
-        if (f > 0.22) picked.push(options[o]);
+      const rowFills = [];
+
+      for (let option = 0; option < 5; option++) {
+        const fill = sampleFillMm(
+          bin, w, h, H,
+          startX + 6 + option * 9,
+          startY,
+          5
+        );
+        rowFills.push(Number(fill.toFixed(3)));
+        if (fill > 0.22) picked.push(options[option]);
       }
+
+      answerFills.push(rowFills);
       if (picked.length === 0) answers.push('BLANK');
       else if (picked.length === 1) answers.push(picked[0]);
       else answers.push('MULTI');
     }
 
-    return { status: 'ok', studentNo, digitFills, answers, corners };
+    return {
+      status: 'ok',
+      studentNo,
+      digitFills,
+      digitAllFills,
+      answers,
+      answerFills,
+      corners,
+      circleIdx
+    };
   }
 
   return { processFrame, FORM_W, FORM_H };
