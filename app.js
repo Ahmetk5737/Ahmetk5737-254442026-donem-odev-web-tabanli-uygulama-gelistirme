@@ -168,6 +168,16 @@ function analyzeFrame(video, mode) {
       octx.fillStyle = '#fff';
       octx.fillText(String(idx), c.cx + 16, c.cy + 5);
     });
+    // Öğrenci numarası için örneklenen 9 nokta: kırmızı daireler.
+    if (res.debug && res.debug.studentSamples) {
+      res.debug.studentSamples.forEach((sample) => {
+        octx.beginPath();
+        octx.arc(sample.x, sample.y, 7, 0, Math.PI * 2);
+        octx.lineWidth = 2;
+        octx.strokeStyle = '#ef4444';
+        octx.stroke();
+      });
+    }
   } else if (overlay) {
     clearOverlay(mode);
   }
@@ -207,22 +217,33 @@ function analyzeFrame(video, mode) {
 }
 
 function handleKeyResult(res) {
-  console.log('Okunan Numara:', res.studentNo);
-  console.log('Her hanedeki en yüksek doluluk:', res.digitFills);
-  console.log('Öğrenci numarası tüm dolulukları:', res.digitAllFills);
-  console.log('Okunan cevaplar:', res.answers);
-  console.log('Cevap dolulukları:', res.answerFills);
+  console.group('OMR ayrıntılı tanılama');
+  console.log('Okunan numara:', res.studentNo);
+  console.log('En yüksek doluluklar:', res.digitFills);
+  console.log('Her satırdaki 0-9 dolulukları:', res.debug && res.debug.allDigitFills);
+  console.log('Örnekleme koordinatları:', res.debug && res.debug.studentSamples);
+  console.log('Kamera/eşik/köşe bilgileri:', res.debug);
+  console.log('Cevaplar:', res.answers);
+  console.groupEnd();
 
   if (res.studentNo !== '000000000') {
+    const rows = res.debug && res.debug.allDigitFills
+      ? res.debug.allDigitFills.map((values, i) => `${i + 1}. satır: ${values.join(' / ')}`).join('\n')
+      : 'Ayrıntı üretilemedi.';
+    const samples = res.debug && res.debug.studentSamples
+      ? res.debug.studentSamples.map(s => `${s.row}. satır → x:${s.x.toFixed(1)}, y:${s.y.toFixed(1)} / seçilen:${s.value} / doluluk:${s.fill.toFixed(3)}`).join('\n')
+      : '';
     alert(
       'Cevap anahtarı için öğrenci numarası 000000000 olmalıdır!\n' +
-      'Okunan: ' + res.studentNo + '\n' +
-      'Doluluk değerleri: ' + res.digitFills.join(', ') + '\n' +
-      'Ayrıntılı değerler için tarayıcı konsolunu (F12 > Console) kontrol edin.'
+      'Okunan: ' + res.studentNo + '\n\n' +
+      'Tanılama: görüntü ' + res.debug.width + 'x' + res.debug.height +
+      ', eşik ' + res.debug.threshold + '\n' +
+      'Her satır için 0-9 doluluk oranları:\n' + rows + '\n\n' +
+      'Örneklenen en koyu noktalar:\n' + samples + '\n\n' +
+      'Kırmızı daireler kamera görüntüsündeki örnekleme noktalarıdır.'
     );
     return;
   }
-
   answerKey = res.answers;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(answerKey));
   stopCamera();
