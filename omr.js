@@ -1,12 +1,12 @@
 const OMR = (() => {
   const FORM_W = 210;
   const FORM_H = 297;
-  const DST_MARKERS = [
-    { x: 17.5, y: 17.5 },   // TL (kare)
-    { x: 192.5, y: 17.5 },  // TR (kare)
-    { x: 192.5, y: 279.5 }, // BR (daire)
-    { x: 17.5, y: 279.5 }   // BL (kare)
-  ];
+
+  // form.html köşe merkezleri (mm)
+  const DST_TL = { x: 17.5, y: 17.5 };
+  const DST_TR = { x: 192.5, y: 17.5 };
+  const DST_BR = { x: 192.5, y: 279.5 }; // daire
+  const DST_BL = { x: 17.5, y: 279.5 };
 
   function toGrayscale(imageData) {
     const { data, width, height } = imageData;
@@ -22,8 +22,7 @@ const OMR = (() => {
     let sum = 0;
     for (let i = 0; i < gray.length; i++) sum += gray[i];
     const mean = sum / gray.length;
-    // Ekran parlaması ve kağıt gölgesi için daha esnek eşik
-    const thresh = Math.max(45, Math.min(195, mean * 0.68));
+    const thresh = Math.max(50, Math.min(190, mean * 0.72));
     const bin = new Uint8Array(gray.length);
     for (let i = 0; i < gray.length; i++) {
       bin[i] = gray[i] < thresh ? 1 : 0;
@@ -35,8 +34,8 @@ const OMR = (() => {
     const visited = new Uint8Array(width * height);
     const candidates = [];
     const stack = [];
-    const minArea = (width * height) * 0.0003;
-    const maxArea = (width * height) * 0.06;
+    const minArea = (width * height) * 0.00035;
+    const maxArea = (width * height) * 0.05;
 
     for (let y = 2; y < height - 2; y += 2) {
       for (let x = 2; x < width - 2; x += 2) {
@@ -72,7 +71,7 @@ const OMR = (() => {
         const ratio = bw / (bh || 1);
         const fill = area / ((bw * bh) || 1);
 
-        if (area >= minArea && area <= maxArea && ratio > 0.6 && ratio < 1.55 && fill > 0.18 && fill < 0.85) {
+        if (area >= minArea && area <= maxArea && ratio > 0.65 && ratio < 1.5 && fill > 0.2 && fill < 0.85) {
           const cx = sumX / area;
           const cy = sumY / area;
 
@@ -92,29 +91,35 @@ const OMR = (() => {
 
     if (candidates.length < 4) return null;
 
-    // Dış dikdörtgenin 4 köşesine en yakın 4 işareti seç
-    const frameCorners = [
+    // 4 köşeye en yakın adayları al, sonra geometrik olarak TL, TR, BR, BL sırala
+    const frameTargets = [
       { x: 0, y: 0 },
       { x: width, y: 0 },
       { x: width, y: height },
       { x: 0, y: height }
     ];
-
     const picked = [];
     const used = new Set();
-    for (const fc of frameCorners) {
+    for (const t of frameTargets) {
       let bestIdx = -1, bestDist = Infinity;
       for (let i = 0; i < candidates.length; i++) {
         if (used.has(i)) continue;
-        const d = Math.hypot(candidates[i].cx - fc.x, candidates[i].cy - fc.y);
+        const d = Math.hypot(candidates[i].cx - t.x, candidates[i].cy - t.y);
         if (d < bestDist) { bestDist = d; bestIdx = i; }
       }
-      if (bestIdx >= 0) {
-        used.add(bestIdx);
-        picked.push(candidates[bestIdx]);
-      }
+      if (bestIdx >= 0) { used.add(bestIdx); picked.push(candidates[bestIdx]); }
     }
-    return picked.length === 4 ? picked : null;
+    if (picked.length !== 4) return null;
+
+    // Geometrik sıralama: TL (en küçük x+y), BR (en büyük x+y), TR (en büyük x-y), BL (en küçük x-y)
+    const tl = picked.reduce((a, b) => (a.cx + a.cy < b.cx + b.cy ? a : b));
+    const br = picked.reduce((a, b) => (a.cx + a.cy > b.cx + b.cy ? a : b));
+    const rem = picked.filter((p) => p !== tl && p !== br);
+    if (rem.length !== 2) return null;
+    const tr = rem[0].cx - rem[0].cy > rem[1].cx - rem[1].cy ? rem[0] : rem[1];
+    const bl = tr === rem[0] ? rem[1] : rem[0];
+
+    return [tl, tr, br, bl];
   }
 
   function computeHomography(src, dst) {
@@ -174,20 +179,24 @@ const OMR = (() => {
     const gray = toGrayscale(ctx.getImageData(0, 0, w, h));
     const bin = threshold(gray);
 
-    const cam = findCornerMarkers(bin, w, h);
-    if (!cam) return { status: 'no_markers' };
+    // [TL, TR, BR, BL]
+    const corners = findCornerMarkers(bin, w, h);
+    if (!corners) return { status: 'no_markers' };
 
-    const circleIdx = cam.findIndex((c) => c.isCircle);
+    const circleIdx = corners.findIndex((c) => c.isCircle);
     if (circleIdx === -1) return { status: 'no_circle' };
-    if (circleIdx !== 1) return { status: 'wrong_orientation', corners: cam };
 
-    const srcCamPts = [
-      { x: cam[3].cx, y: cam[3].cy },
-      { x: cam[0].cx, y: cam[0].cy },
-      { x: cam[1].cx, y: cam[1].cy },
-      { x: cam[2].cx, y: cam[2].cy }
-    ];
-    const H = computeHomography(DST_MARKERS, srcCamPts);
+    // Formun üst kenarı kameranın soluna bakıyorsa (90° sola yatık):
+    // Form BR (daire) -> TR (index 1) olmalı.
+    if (circleIdx !== 1) {
+      return { status: 'wrong_orientation', corners, circleIdx };
+    }
+
+    // 90° sola yatık kadrajda form köşelerinin eşleşmesi:
+    // Form TL -> BL (3), Form TR -> TL (0), Form BR -> TR (1), Form BL -> BR (2)
+    const srcPts = [corners[3], corners[0], corners[1], corners[2]];
+    const dstPts = [DST_TL, DST_TR, DST_BR, DST_BL];
+    const H = computeHomography(dstPts, srcPts);
 
     let studentNo = '';
     const digitFills = [];
@@ -198,7 +207,7 @@ const OMR = (() => {
         if (f > bestFill) { bestFill = f; bestVal = val; }
       }
       digitFills.push(Number(bestFill.toFixed(2)));
-      studentNo += bestFill > 0.28 && bestVal >= 0 ? String(bestVal) : '?';
+      studentNo += bestFill > 0.30 && bestVal >= 0 ? String(bestVal) : '?';
     }
 
     const options = ['A', 'B', 'C', 'D', 'E'];
@@ -212,14 +221,14 @@ const OMR = (() => {
       const picked = [];
       for (let o = 0; o < 5; o++) {
         const f = sampleFillMm(bin, w, h, H, startX + 6 + o * 9, startY, 4);
-        if (f > 0.32) picked.push(options[o]);
+        if (f > 0.34) picked.push(options[o]);
       }
       if (picked.length === 0) answers.push('BLANK');
       else if (picked.length === 1) answers.push(picked[0]);
       else answers.push('MULTI');
     }
 
-    return { status: 'ok', studentNo, digitFills, answers, corners: cam };
+    return { status: 'ok', studentNo, digitFills, answers, corners };
   }
 
   return { processFrame, FORM_W, FORM_H };
