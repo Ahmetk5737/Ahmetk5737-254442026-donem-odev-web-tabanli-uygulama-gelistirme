@@ -77,9 +77,17 @@ function showStepBadge(mode, text) {
   setTimeout(() => el.classList.add('hidden'), 1000);
 }
 
+function clearOverlay(mode) {
+  const overlay = document.getElementById(mode === 'key' ? 'overlayKey' : 'overlayScan');
+  if (!overlay) return;
+  const octx = overlay.getContext('2d');
+  octx.clearRect(0, 0, overlay.width, overlay.height);
+}
+
 async function startCamera(mode) {
   stopCamera();
   verifyBuffer = [];
+  clearOverlay(mode);
   const video = document.getElementById(mode === 'key' ? 'videoKey' : 'videoScan');
   try {
     currentStream = await navigator.mediaDevices.getUserMedia({
@@ -144,6 +152,26 @@ function analyzeFrame(video, mode) {
 
   const res = OMR.processFrame(work);
 
+  const overlay = document.getElementById(mode === 'key' ? 'overlayKey' : 'overlayScan');
+  if (overlay && res.corners) {
+    overlay.width = work.width;
+    overlay.height = work.height;
+    const octx = overlay.getContext('2d');
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    octx.font = 'bold 16px sans-serif';
+    res.corners.forEach((c, idx) => {
+      octx.beginPath();
+      octx.arc(c.cx, c.cy, 14, 0, Math.PI * 2);
+      octx.lineWidth = 3;
+      octx.strokeStyle = c.isCircle ? '#22c55e' : '#38bdf8';
+      octx.stroke();
+      octx.fillStyle = '#fff';
+      octx.fillText(String(idx), c.cx + 16, c.cy + 5);
+    });
+  } else if (overlay) {
+    clearOverlay(mode);
+  }
+
   if (res.status === 'wrong_orientation') {
     showRotateWarning(mode);
     verifyBuffer = [];
@@ -179,6 +207,7 @@ function analyzeFrame(video, mode) {
 }
 
 function handleKeyResult(res) {
+  console.log('Okunan Numara:', res.studentNo, 'Fills:', res.digitFills, 'Cevaplar:', res.answers);
   if (res.studentNo !== '000000000') {
     alert('Cevap anahtarı için öğrenci numarası 000000000 olmalıdır! Okunan: ' + res.studentNo);
     return;
@@ -186,6 +215,7 @@ function handleKeyResult(res) {
   answerKey = res.answers;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(answerKey));
   stopCamera();
+  clearOverlay('key');
   renderKeyUI();
   showSuccessPopup('Cevap anahtarı başarıyla kaydedildi!');
 }
