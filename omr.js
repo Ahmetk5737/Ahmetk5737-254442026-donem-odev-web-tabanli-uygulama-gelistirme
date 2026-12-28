@@ -151,15 +151,18 @@ const OMR = (() => {
 
   function mapMmToPixel(H, mmX, mmY) {
     const den = H[6] * mmX + H[7] * mmY + H[8];
-    if (!Number.isFinite(den) || Math.abs(den) < 1e-9) return { x: NaN, y: NaN };
-    return {
-      x: (H[0] * mmX + H[1] * mmY + H[2]) / den,
-      y: (H[3] * mmX + H[4] * mmY + H[5]) / den
-    };
+    if (!Number.isFinite(den) || Math.abs(den) < 1e-9) return { x: null, y: null };
+    const x = (H[0] * mmX + H[1] * mmY + H[2]) / den;
+    const y = (H[3] * mmX + H[4] * mmY + H[5]) / den;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: null, y: null };
+    return { x, y };
   }
 
   function sampleFillMm(bin, width, height, H, mmX, mmY, radiusPx = 5) {
     const p = mapMmToPixel(H, mmX, mmY);
+    if (p.x === null || p.y === null) {
+      return { fill: 0, point: p, inFrame: false };
+    }
     const px = Math.round(p.x), py = Math.round(p.y);
     let black = 0, total = 0;
     for (let dy = -radiusPx; dy <= radiusPx; dy++) {
@@ -192,7 +195,25 @@ const OMR = (() => {
     let H;
     try {
       // Homografi: form üzerindeki mm koordinatlarını kamera pikseline dönüştürür.
-      H = computeHomography([DST_TL, DST_TR, DST_BR, DST_BL], corners);
+      // findCornerMarkers köşeleri { cx, cy } olarak döndürür;
+      // computeHomography ise { x, y } bekler. Önce doğru alan adlarına çevir.
+      const cornerPoints = corners.map((corner) => ({
+        x: Number(corner.cx),
+        y: Number(corner.cy)
+      }));
+
+      if (cornerPoints.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
+        return { status: 'invalid_corners', corners, error: 'Köşe koordinatları sayısal değil.' };
+      }
+
+      H = computeHomography(
+        [DST_TL, DST_TR, DST_BR, DST_BL],
+        cornerPoints
+      );
+
+      if (!H.every(Number.isFinite)) {
+        return { status: 'homography_error', corners, error: 'Perspektif dönüşümü geçersiz sayı üretti.' };
+      }
     } catch (error) {
       return { status: 'homography_error', corners, error: error.message };
     }
