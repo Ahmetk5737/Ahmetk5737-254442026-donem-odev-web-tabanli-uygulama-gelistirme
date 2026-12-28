@@ -2,122 +2,123 @@ const OMR = (() => {
   const FORM_W = 210;
   const FORM_H = 297;
 
-  // form.html köşe merkezleri (mm)
+  // form.html dosyasındaki dört işaretin merkezleri (mm).
   const DST_TL = { x: 17.5, y: 17.5 };
   const DST_TR = { x: 192.5, y: 17.5 };
-  const DST_BR = { x: 192.5, y: 279.5 }; // daire
+  const DST_BR = { x: 192.5, y: 279.5 }; // sağ alt: daire
   const DST_BL = { x: 17.5, y: 279.5 };
 
   function toGrayscale(imageData) {
     const { data, width, height } = imageData;
     const gray = new Uint8Array(width * height);
-    for (let i = 0; i < width * height; i++) {
-      const idx = i * 4;
-      gray[i] = (data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114) | 0;
+    for (let i = 0; i < gray.length; i++) {
+      const k = i * 4;
+      gray[i] = (data[k] * 0.299 + data[k + 1] * 0.587 + data[k + 2] * 0.114) | 0;
     }
     return gray;
   }
 
   function threshold(gray) {
+    // Aydınlık/koyu kamera görüntülerinde eşik değerini otomatik belirle.
     let sum = 0;
     for (let i = 0; i < gray.length; i++) sum += gray[i];
     const mean = sum / gray.length;
-    const thresh = Math.max(45, Math.min(200, mean * 0.78));
+    const value = Math.max(55, Math.min(190, mean * 0.78));
     const bin = new Uint8Array(gray.length);
-    for (let i = 0; i < gray.length; i++) {
-      bin[i] = gray[i] < thresh ? 1 : 0;
-    }
-    return bin;
+    for (let i = 0; i < gray.length; i++) bin[i] = gray[i] < value ? 1 : 0;
+    return { bin, value, mean };
   }
 
   function findCornerMarkers(bin, width, height) {
     const visited = new Uint8Array(width * height);
     const candidates = [];
     const stack = [];
-    const minArea = (width * height) * 0.00025;
-    const maxArea = (width * height) * 0.08;
+    const minArea = width * height * 0.0002;
+    const maxArea = width * height * 0.09;
 
     for (let y = 2; y < height - 2; y += 2) {
       for (let x = 2; x < width - 2; x += 2) {
         const start = y * width + x;
-        if (bin[start] !== 1 || visited[start]) continue;
-
+        if (!bin[start] || visited[start]) continue;
         let minX = x, maxX = x, minY = y, maxY = y;
         let area = 0, sumX = 0, sumY = 0;
         stack.push(start);
         visited[start] = 1;
 
-        while (stack.length > 0) {
+        while (stack.length) {
           const p = stack.pop();
           const py = (p / width) | 0;
           const px = p - py * width;
-          area++;
-          sumX += px;
-          sumY += py;
+          area++; sumX += px; sumY += py;
           if (px < minX) minX = px;
           if (px > maxX) maxX = px;
           if (py < minY) minY = py;
           if (py > maxY) maxY = py;
-
-          const n1 = p - 1, n2 = p + 1, n3 = p - width, n4 = p + width;
-          if (n1 >= 0 && bin[n1] === 1 && !visited[n1]) { visited[n1] = 1; stack.push(n1); }
-          if (n2 < bin.length && bin[n2] === 1 && !visited[n2]) { visited[n2] = 1; stack.push(n2); }
-          if (n3 >= 0 && bin[n3] === 1 && !visited[n3]) { visited[n3] = 1; stack.push(n3); }
-          if (n4 < bin.length && bin[n4] === 1 && !visited[n4]) { visited[n4] = 1; stack.push(n4); }
+          const ns = [p - 1, p + 1, p - width, p + width];
+          for (const n of ns) {
+            if (n < 0 || n >= bin.length || visited[n] || !bin[n]) continue;
+            // Satırın başından sonuna taşan yatay komşuları engelle.
+            if ((n === p - 1 && px === 0) || (n === p + 1 && px === width - 1)) continue;
+            visited[n] = 1;
+            stack.push(n);
+          }
         }
 
         const bw = maxX - minX + 1;
         const bh = maxY - minY + 1;
-        const ratio = bw / (bh || 1);
-        const fill = area / ((bw * bh) || 1);
+        const ratio = bw / Math.max(1, bh);
+        const fill = area / Math.max(1, bw * bh);
+        if (area < minArea || area > maxArea || ratio < 0.55 || ratio > 1.65 || fill < 0.12 || fill > 0.9) continue;
 
-        if (area >= minArea && area <= maxArea && ratio > 0.55 && ratio < 1.65 && fill > 0.15 && fill < 0.9) {
-          const cx = sumX / area;
-          const cy = sumY / area;
-
-          const padX = Math.max(2, Math.round(bw * 0.22));
-          const padY = Math.max(2, Math.round(bh * 0.22));
-          const cCheck = [
-            bin[Math.min(height - 1, minY + padY) * width + Math.min(width - 1, minX + padX)],
-            bin[Math.min(height - 1, minY + padY) * width + Math.max(0, maxX - padX)],
-            bin[Math.max(0, maxY - padY) * width + Math.min(width - 1, minX + padX)],
-            bin[Math.max(0, maxY - padY) * width + Math.max(0, maxX - padX)]
-          ];
-          const isCircle = cCheck.reduce((a, b) => a + b, 0) <= 1;
-          candidates.push({ cx, cy, area, isCircle });
-        }
+        // Şekil ayrımı: karenin dört iç köşesi siyah çerçeveye denk gelir;
+        // dairede aynı dört nokta dairenin dışında, beyaz bölgede kalır.
+        const padX = Math.max(1, Math.round(bw * 0.10));
+        const padY = Math.max(1, Math.round(bh * 0.10));
+        const cornerPixels = [
+          bin[(minY + padY) * width + (minX + padX)],
+          bin[(minY + padY) * width + (maxX - padX)],
+          bin[(maxY - padY) * width + (minX + padX)],
+          bin[(maxY - padY) * width + (maxX - padX)]
+        ];
+        const cornerScore = cornerPixels.reduce((sum, value) => sum + value, 0);
+        candidates.push({
+          cx: sumX / area,
+          cy: sumY / area,
+          area,
+          bbox: { minX, minY, maxX, maxY, width: bw, height: bh },
+          fill,
+          cornerScore,
+          isCircle: cornerScore <= 1
+        });
       }
     }
 
     if (candidates.length < 4) return null;
 
-    const frameTargets = [
-      { x: 0, y: 0 },
-      { x: width, y: 0 },
-      { x: width, y: height },
-      { x: 0, y: height }
+    // Görüntünün dört köşesine en yakın dört büyük işareti seç.
+    const targets = [
+      { x: 0, y: 0 }, { x: width, y: 0 },
+      { x: width, y: height }, { x: 0, y: height }
     ];
     const picked = [];
     const used = new Set();
-    for (const t of frameTargets) {
-      let bestIdx = -1, bestDist = Infinity;
+    for (const target of targets) {
+      let best = -1, bestScore = Infinity;
       for (let i = 0; i < candidates.length; i++) {
         if (used.has(i)) continue;
-        const d = Math.hypot(candidates[i].cx - t.x, candidates[i].cy - t.y);
-        if (d < bestDist) { bestDist = d; bestIdx = i; }
+        const c = candidates[i];
+        const d = Math.hypot(c.cx - target.x, c.cy - target.y);
+        if (d < bestScore) { bestScore = d; best = i; }
       }
-      if (bestIdx >= 0) { used.add(bestIdx); picked.push(candidates[bestIdx]); }
+      if (best >= 0) { used.add(best); picked.push(candidates[best]); }
     }
     if (picked.length !== 4) return null;
 
-    const tl = picked.reduce((a, b) => (a.cx + a.cy < b.cx + b.cy ? a : b));
-    const br = picked.reduce((a, b) => (a.cx + a.cy > b.cx + b.cy ? a : b));
-    const rem = picked.filter((p) => p !== tl && p !== br);
-    if (rem.length !== 2) return null;
-    const tr = rem[0].cx - rem[0].cy > rem[1].cx - rem[1].cy ? rem[0] : rem[1];
-    const bl = tr === rem[0] ? rem[1] : rem[0];
-
-    return [tl, tr, br, bl];
+    // Sıralama daima [sol-üst, sağ-üst, sağ-alt, sol-alt].
+    const sorted = [...picked].sort((a, b) => a.cy - b.cy);
+    const top = sorted.slice(0, 2).sort((a, b) => a.cx - b.cx);
+    const bottom = sorted.slice(2, 4).sort((a, b) => b.cx - a.cx);
+    return [top[0], top[1], bottom[0], bottom[1]];
   }
 
   function computeHomography(src, dst) {
@@ -128,155 +129,114 @@ const OMR = (() => {
       A.push([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]); b.push(dx);
       A.push([0, 0, 0, sx, sy, 1, -dy * sx, -dy * sy]); b.push(dy);
     }
-    const n = 8;
     const M = A.map((row, i) => [...row, b[i]]);
-    for (let i = 0; i < n; i++) {
-      let maxRow = i;
-      for (let k = i + 1; k < n; k++) {
-        if (Math.abs(M[k][i]) > Math.abs(M[maxRow][i])) maxRow = k;
-      }
-      [M[i], M[maxRow]] = [M[maxRow], M[i]];
-      for (let k = i + 1; k < n; k++) {
-        const c = -M[k][i] / (M[i][i] || 1e-9);
-        for (let j = i; j <= n; j++) M[k][j] += c * M[i][j];
+    for (let i = 0; i < 8; i++) {
+      let pivot = i;
+      for (let r = i + 1; r < 8; r++) if (Math.abs(M[r][i]) > Math.abs(M[pivot][i])) pivot = r;
+      [M[i], M[pivot]] = [M[pivot], M[i]];
+      if (Math.abs(M[i][i]) < 1e-10) throw new Error('Köşe dönüşümü çözülemedi.');
+      for (let r = i + 1; r < 8; r++) {
+        const factor = M[r][i] / M[i][i];
+        for (let c = i; c <= 8; c++) M[r][c] -= factor * M[i][c];
       }
     }
-    const h = new Array(n).fill(0);
-    for (let i = n - 1; i >= 0; i--) {
-      let s = M[i][n];
-      for (let j = i + 1; j < n; j++) s -= M[i][j] * h[j];
-      h[i] = s / (M[i][i] || 1e-9);
+    const h = Array(8).fill(0);
+    for (let i = 7; i >= 0; i--) {
+      let s = M[i][8];
+      for (let j = i + 1; j < 8; j++) s -= M[i][j] * h[j];
+      h[i] = s / M[i][i];
     }
-    h.push(1);
-    return h;
+    return [...h, 1];
+  }
+
+  function mapMmToPixel(H, mmX, mmY) {
+    const den = H[6] * mmX + H[7] * mmY + H[8];
+    if (!Number.isFinite(den) || Math.abs(den) < 1e-9) return { x: NaN, y: NaN };
+    return {
+      x: (H[0] * mmX + H[1] * mmY + H[2]) / den,
+      y: (H[3] * mmX + H[4] * mmY + H[5]) / den
+    };
   }
 
   function sampleFillMm(bin, width, height, H, mmX, mmY, radiusPx = 5) {
-    const denom = H[6] * mmX + H[7] * mmY + H[8];
-    if (!denom) return 0;
-    const px = Math.round((H[0] * mmX + H[1] * mmY + H[2]) / denom);
-    const py = Math.round((H[3] * mmX + H[4] * mmY + H[5]) / denom);
-
+    const p = mapMmToPixel(H, mmX, mmY);
+    const px = Math.round(p.x), py = Math.round(p.y);
     let black = 0, total = 0;
     for (let dy = -radiusPx; dy <= radiusPx; dy++) {
       for (let dx = -radiusPx; dx <= radiusPx; dx++) {
         if (dx * dx + dy * dy > radiusPx * radiusPx) continue;
-        const sx = px + dx, sy = py + dy;
-        if (sx >= 0 && sx < width && sy >= 0 && sy < height) {
-          black += bin[sy * width + sx];
-          total++;
+        const x = px + dx, y = py + dy;
+        if (x >= 0 && x < width && y >= 0 && y < height) {
+          black += bin[y * width + x]; total++;
         }
       }
     }
-    return total ? black / total : 0;
+    return { fill: total ? black / total : 0, point: p, inFrame: p.x >= 0 && p.x < width && p.y >= 0 && p.y < height };
   }
 
   function processFrame(canvas) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const w = canvas.width;
-    const h = canvas.height;
-    const gray = toGrayscale(ctx.getImageData(0, 0, w, h));
-    const bin = threshold(gray);
+    const width = canvas.width, height = canvas.height;
+    const gray = toGrayscale(ctx.getImageData(0, 0, width, height));
+    const thresholdInfo = threshold(gray);
+    const bin = thresholdInfo.bin;
+    const corners = findCornerMarkers(bin, width, height);
+    if (!corners) return { status: 'no_markers', debug: { width, height, threshold: thresholdInfo.value } };
 
-    const corners = findCornerMarkers(bin, w, h);
-    if (!corners) return { status: 'no_markers' };
-
-    // findCornerMarkers sırasıyla kamera görüntüsünün TL, TR, BR, BL
-    // köşelerini döndürür. Formdaki daire, formun sağ alt köşesidir.
-    // Dairenin görüntüde bulunduğu köşeye göre formun yönünü otomatik düzelt.
-    const circleIdx = corners.findIndex((c) => c.isCircle);
-    if (circleIdx === -1) return { status: 'no_circle', corners };
-
-    const sourceOrderByCircle = {
-      0: [2, 3, 0, 1], // Formun sağ altı görüntünün sol üstünde
-      1: [3, 0, 1, 2], // Formun sağ altı görüntünün sağ üstünde
-      2: [0, 1, 2, 3], // Normal dikey yön
-      3: [1, 2, 3, 0]  // Formun sağ altı görüntünün sol altında
-    };
-
-    const sourceOrder = sourceOrderByCircle[circleIdx];
-    if (!sourceOrder) {
-      return { status: 'wrong_orientation', corners, circleIdx };
+    // Bu formda yön dairesi sağ alt köşededir: sıralı köşelerde indeks 2.
+    const circleIdx = corners.findIndex(c => c.isCircle);
+    if (circleIdx !== 2) {
+      return { status: 'wrong_orientation', corners, circleIdx, debug: { markerFills: corners.map(c => c.fill) } };
     }
 
-    // Formdaki TL, TR, BR, BL noktalarının kamera görüntüsündeki karşılıkları.
-    const srcPts = sourceOrder.map((index) => corners[index]);
-    const dstPts = [DST_TL, DST_TR, DST_BR, DST_BL];
-    const H = computeHomography(dstPts, srcPts);
+    let H;
+    try {
+      // Homografi: form üzerindeki mm koordinatlarını kamera pikseline dönüştürür.
+      H = computeHomography([DST_TL, DST_TR, DST_BR, DST_BL], corners);
+    } catch (error) {
+      return { status: 'homography_error', corners, error: error.message };
+    }
 
-    // ÖĞRENCİ NUMARASI: her satırda en koyu baloncuğu bul.
     let studentNo = '';
     const digitFills = [];
-    const digitAllFills = [];
-
+    const studentSamples = [];
+    const allDigitFills = [];
     for (let row = 0; row < 9; row++) {
-      let bestVal = 0;
-      let bestFill = -1;
       const rowFills = [];
-
+      let bestVal = 0, bestFill = -1, bestPoint = null;
       for (let val = 0; val < 10; val++) {
-        const fill = sampleFillMm(
-          bin, w, h, H,
-          60 + val * 10,
-          62 + row * 8,
-          4
-        );
-        rowFills.push(Number(fill.toFixed(3)));
-
-        if (fill > bestFill) {
-          bestFill = fill;
-          bestVal = val;
-        }
+        const sample = sampleFillMm(bin, width, height, H, 60 + val * 10, 62 + row * 8, 5);
+        rowFills.push(Number(sample.fill.toFixed(3)));
+        if (sample.fill > bestFill) { bestFill = sample.fill; bestVal = val; bestPoint = sample.point; }
       }
-
-      digitAllFills.push(rowFills);
+      allDigitFills.push(rowFills);
       digitFills.push(Number(bestFill.toFixed(3)));
-
-      // Düşük eşik yalnızca ilk deneme içindir; doluluk değerlerini
-      // konsolda inceleyerek gerekirse kalibre etmek gerekir.
-      studentNo += bestFill > 0.12 ? String(bestVal) : '?';
+      studentSamples.push({ row: row + 1, value: bestVal, x: bestPoint.x, y: bestPoint.y, fill: bestFill });
+      studentNo += bestFill > 0.16 ? String(bestVal) : '?';
     }
 
-    // CEVAPLARI OKUMA
     const options = ['A', 'B', 'C', 'D', 'E'];
     const colStarts = [25, 82.5, 140];
     const answers = [];
-    const answerFills = [];
-
     for (let q = 0; q < 25; q++) {
-      const col = Math.floor(q / 10);
-      const row = q % 10;
-      const startX = colStarts[col];
-      const startY = 145 + row * 13;
+      const col = Math.floor(q / 10), row = q % 10;
+      const startX = colStarts[col], startY = 145 + row * 13;
       const picked = [];
-      const rowFills = [];
-
-      for (let option = 0; option < 5; option++) {
-        const fill = sampleFillMm(
-          bin, w, h, H,
-          startX + 6 + option * 9,
-          startY,
-          5
-        );
-        rowFills.push(Number(fill.toFixed(3)));
-        if (fill > 0.22) picked.push(options[option]);
+      for (let o = 0; o < 5; o++) {
+        const sample = sampleFillMm(bin, width, height, H, startX + 6 + o * 9, startY, 5);
+        if (sample.fill > 0.22) picked.push(options[o]);
       }
-
-      answerFills.push(rowFills);
-      if (picked.length === 0) answers.push('BLANK');
-      else if (picked.length === 1) answers.push(picked[0]);
-      else answers.push('MULTI');
+      answers.push(picked.length === 0 ? 'BLANK' : picked.length === 1 ? picked[0] : 'MULTI');
     }
 
     return {
-      status: 'ok',
-      studentNo,
-      digitFills,
-      digitAllFills,
-      answers,
-      answerFills,
-      corners,
-      circleIdx
+      status: 'ok', studentNo, digitFills, answers, corners,
+      debug: {
+        width, height, threshold: Number(thresholdInfo.value.toFixed(1)),
+        meanBrightness: Number(thresholdInfo.mean.toFixed(1)),
+        markerFills: corners.map(c => ({ fill: Number(c.fill.toFixed(3)), cornerScore: c.cornerScore, isCircle: c.isCircle })),
+        circleIdx, studentSamples, allDigitFills
+      }
     };
   }
 
