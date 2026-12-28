@@ -207,11 +207,22 @@ function analyzeFrame(video, mode) {
 }
 
 function handleKeyResult(res) {
-  console.log('Okunan Numara:', res.studentNo, 'Fills:', res.digitFills, 'Cevaplar:', res.answers);
+  console.log('Okunan Numara:', res.studentNo);
+  console.log('Her hanedeki en yüksek doluluk:', res.digitFills);
+  console.log('Öğrenci numarası tüm dolulukları:', res.digitAllFills);
+  console.log('Okunan cevaplar:', res.answers);
+  console.log('Cevap dolulukları:', res.answerFills);
+
   if (res.studentNo !== '000000000') {
-    alert('Cevap anahtarı için öğrenci numarası 000000000 olmalıdır! Okunan: ' + res.studentNo);
+    alert(
+      'Cevap anahtarı için öğrenci numarası 000000000 olmalıdır!\n' +
+      'Okunan: ' + res.studentNo + '\n' +
+      'Doluluk değerleri: ' + res.digitFills.join(', ') + '\n' +
+      'Ayrıntılı değerler için tarayıcı konsolunu (F12 > Console) kontrol edin.'
+    );
     return;
   }
+
   answerKey = res.answers;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(answerKey));
   stopCamera();
