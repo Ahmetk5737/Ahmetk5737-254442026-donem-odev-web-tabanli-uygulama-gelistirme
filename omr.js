@@ -22,7 +22,7 @@ const OMR = (() => {
     let sum = 0;
     for (let i = 0; i < gray.length; i++) sum += gray[i];
     const mean = sum / gray.length;
-    const thresh = Math.max(50, Math.min(190, mean * 0.72));
+    const thresh = Math.max(45, Math.min(200, mean * 0.78));
     const bin = new Uint8Array(gray.length);
     for (let i = 0; i < gray.length; i++) {
       bin[i] = gray[i] < thresh ? 1 : 0;
@@ -34,8 +34,8 @@ const OMR = (() => {
     const visited = new Uint8Array(width * height);
     const candidates = [];
     const stack = [];
-    const minArea = (width * height) * 0.00035;
-    const maxArea = (width * height) * 0.05;
+    const minArea = (width * height) * 0.00025;
+    const maxArea = (width * height) * 0.08;
 
     for (let y = 2; y < height - 2; y += 2) {
       for (let x = 2; x < width - 2; x += 2) {
@@ -71,7 +71,7 @@ const OMR = (() => {
         const ratio = bw / (bh || 1);
         const fill = area / ((bw * bh) || 1);
 
-        if (area >= minArea && area <= maxArea && ratio > 0.65 && ratio < 1.5 && fill > 0.2 && fill < 0.85) {
+        if (area >= minArea && area <= maxArea && ratio > 0.55 && ratio < 1.65 && fill > 0.15 && fill < 0.9) {
           const cx = sumX / area;
           const cy = sumY / area;
 
@@ -91,7 +91,6 @@ const OMR = (() => {
 
     if (candidates.length < 4) return null;
 
-    // 4 köşeye en yakın adayları al, sonra geometrik olarak TL, TR, BR, BL sırala
     const frameTargets = [
       { x: 0, y: 0 },
       { x: width, y: 0 },
@@ -111,7 +110,6 @@ const OMR = (() => {
     }
     if (picked.length !== 4) return null;
 
-    // Geometrik sıralama: TL (en küçük x+y), BR (en büyük x+y), TR (en büyük x-y), BL (en küçük x-y)
     const tl = picked.reduce((a, b) => (a.cx + a.cy < b.cx + b.cy ? a : b));
     const br = picked.reduce((a, b) => (a.cx + a.cy > b.cx + b.cy ? a : b));
     const rem = picked.filter((p) => p !== tl && p !== br);
@@ -153,7 +151,7 @@ const OMR = (() => {
     return h;
   }
 
-  function sampleFillMm(bin, width, height, H, mmX, mmY, radiusPx = 4) {
+  function sampleFillMm(bin, width, height, H, mmX, mmY, radiusPx = 5) {
     const denom = H[6] * mmX + H[7] * mmY + H[8];
     if (!denom) return 0;
     const px = Math.round((H[0] * mmX + H[1] * mmY + H[2]) / denom);
@@ -179,21 +177,13 @@ const OMR = (() => {
     const gray = toGrayscale(ctx.getImageData(0, 0, w, h));
     const bin = threshold(gray);
 
-    // [TL, TR, BR, BL]
     const corners = findCornerMarkers(bin, w, h);
     if (!corners) return { status: 'no_markers' };
 
     const circleIdx = corners.findIndex((c) => c.isCircle);
     if (circleIdx === -1) return { status: 'no_circle' };
+    if (circleIdx !== 1) return { status: 'wrong_orientation', corners, circleIdx };
 
-    // Formun üst kenarı kameranın soluna bakıyorsa (90° sola yatık):
-    // Form BR (daire) -> TR (index 1) olmalı.
-    if (circleIdx !== 1) {
-      return { status: 'wrong_orientation', corners, circleIdx };
-    }
-
-    // 90° sola yatık kadrajda form köşelerinin eşleşmesi:
-    // Form TL -> BL (3), Form TR -> TL (0), Form BR -> TR (1), Form BL -> BR (2)
     const srcPts = [corners[3], corners[0], corners[1], corners[2]];
     const dstPts = [DST_TL, DST_TR, DST_BR, DST_BL];
     const H = computeHomography(dstPts, srcPts);
@@ -201,13 +191,14 @@ const OMR = (() => {
     let studentNo = '';
     const digitFills = [];
     for (let row = 0; row < 9; row++) {
-      let bestVal = -1, bestFill = 0;
+      let bestVal = 0, bestFill = -1;
       for (let val = 0; val < 10; val++) {
-        const f = sampleFillMm(bin, w, h, H, 60 + val * 10, 62 + row * 8, 4);
+        const f = sampleFillMm(bin, w, h, H, 60 + val * 10, 62 + row * 8, 5);
         if (f > bestFill) { bestFill = f; bestVal = val; }
       }
       digitFills.push(Number(bestFill.toFixed(2)));
-      studentNo += bestFill > 0.30 && bestVal >= 0 ? String(bestVal) : '?';
+      // Test aşamasında boşta ? yerine en koyu haneyi görelim; gerçek eşik 0.16
+      studentNo += bestFill > 0.16 ? String(bestVal) : '?';
     }
 
     const options = ['A', 'B', 'C', 'D', 'E'];
@@ -220,8 +211,8 @@ const OMR = (() => {
       const startY = 145 + row * 13;
       const picked = [];
       for (let o = 0; o < 5; o++) {
-        const f = sampleFillMm(bin, w, h, H, startX + 6 + o * 9, startY, 4);
-        if (f > 0.34) picked.push(options[o]);
+        const f = sampleFillMm(bin, w, h, H, startX + 6 + o * 9, startY, 5);
+        if (f > 0.22) picked.push(options[o]);
       }
       if (picked.length === 0) answers.push('BLANK');
       else if (picked.length === 1) answers.push(picked[0]);
